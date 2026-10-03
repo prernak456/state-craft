@@ -1,0 +1,37 @@
+server:
+  port: 8090
+
+spring:
+  application:
+    name: workload-service
+  datasource:
+    url: jdbc:postgresql://localhost:5432/statecraft
+    username: statecraft
+    password: statecraft
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    # Default: run both phases, i.e. assume the schema is already at its final, contracted state.
+    # Use the "expand-only" profile to simulate the transitional window of a real rollout, where
+    # the contract migration must not run until every instance is on the new column.
+    locations: classpath:db/migration/expand,classpath:db/migration/contract
+
+statecraft:
+  workload:
+    version: stable
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+      workload_version: ${statecraft.workload.version}
+
+logging:
+  level:
+    com.statecraft: DEBUG

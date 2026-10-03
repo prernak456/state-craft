@@ -1,0 +1,30 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+# Java services run on the host (via ./gradlew bootRun or IntelliJ), not in this
+# compose file, so Prometheus (running inside Docker) reaches them through the
+# special host-gateway DNS name instead of a compose service name.
+scrape_configs:
+  - job_name: gateway-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8080"]
+
+  - job_name: control-plane-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8082"]
+
+  # Both workload-service instances (stable on 8090, canary on 8091) tag their own metrics with
+  # workload_version (see workload-service/src/main/resources/application.yml), so a single job
+  # with two targets is enough — no scrape-time labels needed here.
+  - job_name: workload-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8090", "host.docker.internal:8091"]
+
+  - job_name: outbox-relay-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8083"]

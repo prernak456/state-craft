@@ -1,0 +1,6 @@
+server:
+  port: 8091
+
+statecraft:
+  workload:
+    version: canary

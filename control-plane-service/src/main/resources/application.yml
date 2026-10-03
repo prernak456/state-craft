@@ -1,0 +1,43 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: control-plane-service
+  datasource:
+    url: jdbc:postgresql://localhost:5432/statecraft
+    username: statecraft
+    password: statecraft
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    locations: classpath:db/migration
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+statecraft:
+  prometheus:
+    base-url: http://localhost:9090
+  canary:
+    target-weight-percent: 50
+    step-percent: 10
+    p99-threshold-ms: 500
+    error-rate-threshold: 0.05
+    evaluation-interval-ms: 10000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+logging:
+  level:
+    com.statecraft: DEBUG

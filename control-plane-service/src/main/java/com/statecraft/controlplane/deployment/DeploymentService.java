@@ -1,0 +1,110 @@
+package com.statecraft.controlplane.deployment;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Application service for the deployment state machine. Every transition (including the initial
+ * INIT -&gt; EXPANDING kicked off by {@link #startDeployment}) goes through
+ * {@link #applyTransition}, which is the only place that acquires the per-deployment leader lock,
+ * validates the transition, and performs the fenced write.
+ */
+@Service
+public class DeploymentService {
+
+    private static final Logger log = LoggerFactory.getLogger(DeploymentService.class);
+    private static final Duration LOCK_WAIT = Duration.ofSeconds(5);
+    private static final Duration LOCK_LEASE = Duration.ofSeconds(10);
+
+    private final DeploymentRepository deploymentRepository;
+    private final DeploymentTransitionRepository transitionRepository;
+    private final DeploymentLeaderElector leaderElector;
+
+    public DeploymentService(
+            DeploymentRepository deploymentRepository,
+            DeploymentTransitionRepository transitionRepository,
+            DeploymentLeaderElector leaderElector) {
+        this.deploymentRepository = deploymentRepository;
+        this.transitionRepository = transitionRepository;
+        this.leaderElector = leaderElector;
+    }
+
+    /**
+     * Creates the deployment row and immediately advances it INIT -&gt; EXPANDING. Concurrent starts
+     * for the same service are rejected by the database's partial unique index
+     * (one active deployment per service), not by application-level locking — the per-deployment
+     * lock only exists once a deployment id is already known.
+     */
+    @Transactional
+    public Deployment startDeployment(String serviceId) {
+        UUID id = UUID.randomUUID();
+        Instant now = Instant.now();
+        Deployment deployment = new Deployment(id, serviceId, DeploymentState.INIT, now);
+
+        try {
+            deploymentRepository.saveAndFlush(deployment);
+        } catch (DataIntegrityViolationException e) {
+            throw new ActiveDeploymentExistsException(serviceId);
+        }
+        transitionRepository.save(new DeploymentTransition(id, null, DeploymentState.INIT, 0, "created", now));
+        log.info("Started deployment {} for service '{}'", id, serviceId);
+
+        return applyTransition(id, DeploymentState.EXPANDING, "start");
+    }
+
+    @Transactional
+    public Deployment abort(UUID deploymentId) {
+        return applyTransition(deploymentId, DeploymentState.ROLLING_BACK, "manual-abort");
+    }
+
+    @Transactional(readOnly = true)
+    public Deployment getDeployment(UUID deploymentId) {
+        return deploymentRepository.findById(deploymentId)
+                .orElseThrow(() -> new DeploymentNotFoundException(deploymentId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<DeploymentTransition> getTransitionHistory(UUID deploymentId) {
+        return transitionRepository.findByDeploymentIdOrderByOccurredAtAsc(deploymentId);
+    }
+
+    /**
+     * Acquires the per-deployment lock, validates the transition against the state machine, applies
+     * it with the fencing token the lock granted, and records it in the transition history — all
+     * under one lock hold and one DB transaction.
+     *
+     * @throws DeploymentNotFoundException      if the deployment doesn't exist
+     * @throws IllegalStateTransitionException  if {@code target} isn't reachable from the current state
+     * @throws StaleFencingTokenException       if a newer leader already advanced this deployment
+     * @throws DeploymentLockUnavailableException if the per-deployment lock couldn't be acquired in time
+     */
+    private Deployment applyTransition(UUID deploymentId, DeploymentState target, String reason) {
+        try (DeploymentLeaderElector.FencedLease lease = leaderElector.acquire(deploymentId.toString(), LOCK_WAIT, LOCK_LEASE)) {
+            Deployment deployment = deploymentRepository.findById(deploymentId)
+                    .orElseThrow(() -> new DeploymentNotFoundException(deploymentId));
+            DeploymentState currentState = deployment.getState();
+
+            DeploymentStateMachine.validateTransition(currentState, target);
+
+            int updated = deploymentRepository.applyFencedTransition(deploymentId, target, lease.fencingToken(), Instant.now());
+            if (updated == 0) {
+                throw new StaleFencingTokenException(deploymentId, lease.fencingToken());
+            }
+
+            transitionRepository.save(new DeploymentTransition(
+                    deploymentId, currentState, target, lease.fencingToken(), reason, Instant.now()));
+            log.info("Deployment {} transitioned {} -> {} (token={}, reason={})",
+                    deploymentId, currentState, target, lease.fencingToken(), reason);
+
+            return deploymentRepository.findById(deploymentId)
+                    .orElseThrow(() -> new DeploymentNotFoundException(deploymentId));
+        }
+    }
+}
