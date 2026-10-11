@@ -15,6 +15,45 @@ outbox pattern.
 | `workload-service`          | The thing actually being deployed. Plain CRUD over Postgres via Flyway, run twice (`stable` on 8090, `canary` on 8091) to stand in for two versions behind the gateway. Its migrations demonstrate the expand/contract pattern. |
 | `outbox-relay-service`      | Polls the `outbox_event` table control-plane-service writes to, publishes each row to Kafka, and marks it published — the half of the outbox pattern that makes the rollback event durable even if control-plane-service crashes right after committing it. |
 
+## Package layout
+
+Each service keeps its `*Application` class at the root package (Spring's component scan and the
+`.run/` configurations depend on that) and groups everything else by layer. Tests mirror the main
+packages. Dependencies only point downward: `api` → `service` → `repository` / `statemachine` /
+`lock` → `domain` and `exception`.
+
+```
+control-plane-service  com.statecraft.controlplane
+├── config/                 RedissonLockConfig
+├── deployment/             deployment state machine (REST-driven)
+│   ├── api/                DeploymentController, DeploymentApiExceptionHandler
+│   ├── service/            DeploymentService
+│   ├── statemachine/       DeploymentStateMachine (pure transition table)
+│   ├── lock/               DeploymentLeaderElector (per-deployment fenced lock)
+│   ├── domain/             Deployment, DeploymentTransition, DeploymentState
+│   ├── repository/         DeploymentRepository, DeploymentTransitionRepository
+│   └── exception/          the five deployment exceptions
+└── canary/                 canary control loop (scheduled)
+    ├── WeightDecisionEngine
+    ├── leader/             LeaderElectionService (global leader)
+    ├── metrics/            PrometheusClient, PromQueries, PrometheusQueryResponse
+    ├── saga/               RollbackSagaOrchestrator
+    ├── outbox/             OutboxWriter, OutboxEvent, OutboxEventRepository
+    └── weight/             WeightPublisher, WeightHistory, WeightHistoryRepository
+
+gateway-service         com.statecraft.gateway
+├── routing/                WeightedRoutingGlobalFilter, CanaryWeightHolder
+└── messaging/              WeightSubscriber (Redis Pub/Sub)
+
+workload-service        com.statecraft.workload
+└── item/{api,domain,repository}
+
+outbox-relay-service    com.statecraft.outboxrelay
+├── domain/                 OutboxEvent
+├── repository/             OutboxEventRepository
+└── publisher/              OutboxPollingPublisher
+```
+
 ## Deployment state machine
 
 `control-plane-service`'s `com.statecraft.controlplane.deployment` package is the core each
@@ -126,7 +165,7 @@ expand/contract migrations against real DDL, end-to-end publish-and-mark against
   `RedissonRedLock`. That gives you the same API and lease-renewal behavior you'd use in
   production, but real Redlock fault-tolerance needs `RLock`s from independent Redis
   nodes/sentinels — trivial to add once you have more than one Redis to point at. See
-  [LeaderElectionService.java](control-plane-service/src/main/java/com/statecraft/controlplane/leader/LeaderElectionService.java).
+  [LeaderElectionService.java](control-plane-service/src/main/java/com/statecraft/controlplane/canary/leader/LeaderElectionService.java).
 - **`workload-service`'s expand/contract migrations are a schema-tooling demo, not a live
   dual-version simulation.** The app always maps to the final (`display_name`) column; switching
   the `expand-only` Spring profile changes which Flyway locations run, showing the phase gating

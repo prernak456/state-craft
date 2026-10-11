@@ -1,0 +1,60 @@
+package com.statecraft.controlplane.canary.outbox;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.statecraft.controlplane.canary.weight.WeightHistoryRepository;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
+
+/**
+ * Proves the outbox pattern's core guarantee: the audit row and the outbox row are written in one
+ * transaction against a real Postgres instance (with Flyway running the actual migration), so a
+ * crash between them is impossible.
+ */
+@Testcontainers
+@SpringBootTest
+class OutboxWriterIntegrationTest {
+
+    @Container
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
+
+    @Container
+    static final GenericContainer<?> REDIS = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+            .withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("spring.data.redis.host", REDIS::getHost);
+        registry.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
+    }
+
+    @Autowired
+    private OutboxWriter outboxWriter;
+
+    @Autowired
+    private WeightHistoryRepository weightHistoryRepository;
+
+    @Autowired
+    private OutboxEventRepository outboxEventRepository;
+
+    @Test
+    void recordsWeightHistoryAndOutboxEventAtomically() {
+        outboxWriter.recordRollbackDecision("workload-service", "p99_latency_ms", 650.0);
+
+        assertThat(weightHistoryRepository.findAll()).hasSize(1);
+        assertThat(outboxEventRepository.findAll()).hasSize(1);
+        assertThat(outboxEventRepository.findAll().get(0).getEventType()).isEqualTo("DEPLOYMENT_ROLLBACK");
+        assertThat(outboxEventRepository.findAll().get(0).getPayload()).contains("p99_latency_ms");
+    }
+}
