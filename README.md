@@ -97,13 +97,22 @@ REST surface: `POST /deployments {"serviceId": "..."}` → 201 (starts, advances
 
 ## Verification status
 
-Everything here compiles cleanly (`./gradlew compileJava compileTestJava`, all five modules,
-main and test sources) and `docker compose config` validates. The Docker daemon wasn't available
-in the environment this was scaffolded in, so the Testcontainers-backed integration tests and the
-actual end-to-end flow (gateway routing traffic between two live workload instances, control-plane
-reading real Prometheus metrics, the outbox relay publishing to a real Kafka broker) have **not**
-been run yet. Run `docker compose up -d && ./gradlew test` to verify all of that on your machine
-before relying on it.
+Last verified 2026-10-11 on macOS (Apple silicon), Docker 29.7.2, JDK 21:
+
+- `./gradlew test`: **77 tests, 0 failures, 0 skipped**, run uncached. That includes every
+  Testcontainers test against real Redis, Postgres and Kafka. Of the 77, 66 are the state-machine
+  unit test (all 64 `(from, to)` pairs plus 2) and 11 are integration tests.
+- Full local stack booted from `docker-compose.yml` (Redis, Postgres, Kafka in KRaft mode,
+  Prometheus) with all five services running.
+- Two control-plane instances: exactly one holds the global leader lock; after `kill -9` of the
+  leader the follower took over in 23.4s (the remaining lease), and the deployment API kept
+  working on the survivor with strictly increasing fencing tokens.
+- Gateway: the live split follows the published weight (0/25/50/100% measured over 200 requests
+  each), a weight change reaches the gateway in about 7ms (p50; 10.7ms max over 30 flips), and a
+  k6 run of 6,001 requests across six weight flips had zero failures (`loadtest/weight-flip.js`).
+
+Not yet exercised against real data: the control plane reading real canary metrics from
+Prometheus, and a full rollback ending in a Kafka event.
 
 ## Prerequisites
 
@@ -111,7 +120,10 @@ before relying on it.
   `gradle.properties` → `org.gradle.java.home`, since the system default here is JDK 25 and this
   Gradle version doesn't yet run on it. If you're on a different machine, either install JDK 21 at
   the same Homebrew path or point that property at your own JDK 21 install.)
-- Docker Desktop (for `docker-compose.yml` and for the Testcontainers-backed integration tests)
+- Docker Desktop, running (for `docker-compose.yml` and the Testcontainers tests). Docker Engine 29
+  rejects API versions below 1.40, which Testcontainers 1.20.x still sends, so the build uses
+  Testcontainers 1.21.4+ (`gradle/libs.versions.toml`).
+- [k6](https://k6.io) (`brew install k6`), only for `loadtest/weight-flip.js`.
 
 ## Running it locally
 
@@ -139,9 +151,27 @@ Send traffic through the gateway and watch it split:
 curl -s localhost:8080/workload/version   # -> {"workloadVersion":"stable"} or "canary", randomly, per the current weight
 ```
 
+`workload-service` uses its own database, `statecraft_workload` (created by
+`docker/postgres/init/`), because it and `control-plane-service` both run Flyway with `V1`, `V2`, ...
+migrations and would otherwise collide on one `flyway_schema_history` table. The init script only
+runs on a fresh Postgres data directory: if you started Postgres before it existed, remove
+`docker/data/postgres` and bring it up again.
+
 Prometheus UI: http://localhost:9090. It scrapes each service's `/actuator/prometheus` on the host
 via `host.docker.internal`, since the compose file only runs infrastructure — the Java services run
 on the host, not in containers.
+
+### Changing the canary weight by hand
+
+`scripts/publish-weight.sh` stands in for the control plane (same channel, same JSON), and
+`scripts/check-split.sh` fires requests through the gateway and tallies which backend answered.
+Stop `control-plane-service` first, or its decision loop will keep overwriting your weights.
+
+```bash
+scripts/publish-weight.sh 25      # send 25% of traffic to the canary
+scripts/check-split.sh 200        # requests=200 http_200=200 stable=149 (74%) canary=51 (26%) ...
+k6 run loadtest/weight-flip.js    # constant load; flip weights from another shell and watch it hold
+```
 
 ## Running the tests
 

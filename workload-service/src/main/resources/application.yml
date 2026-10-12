@@ -5,7 +5,7 @@ spring:
   application:
     name: workload-service
   datasource:
-    url: jdbc:postgresql://localhost:5432/statecraft
+    url: jdbc:postgresql://localhost:5432/statecraft_workload
     username: statecraft
     password: statecraft
   jpa:

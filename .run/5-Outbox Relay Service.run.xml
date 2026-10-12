@@ -1,0 +1,9 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="5-Outbox Relay Service" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot">
+    <module name="state-craft.outbox-relay-service.main" />
+    <option name="SPRING_BOOT_MAIN_CLASS" value="com.statecraft.outboxrelay.OutboxRelayServiceApplication" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

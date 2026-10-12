@@ -1,0 +1,9 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="1-Gateway Service" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot">
+    <module name="state-craft.gateway-service.main" />
+    <option name="SPRING_BOOT_MAIN_CLASS" value="com.statecraft.gateway.GatewayServiceApplication" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

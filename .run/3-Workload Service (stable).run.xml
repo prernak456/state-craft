@@ -1,0 +1,9 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="3-Workload Service (stable)" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot">
+    <module name="state-craft.workload-service.main" />
+    <option name="SPRING_BOOT_MAIN_CLASS" value="com.statecraft.workload.WorkloadServiceApplication" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>
