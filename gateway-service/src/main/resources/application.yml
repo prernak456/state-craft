@@ -12,18 +12,26 @@ spring:
     gateway:
       routes:
         - id: workload-weighted
-          # Placeholder — overwritten per-request by WeightedRoutingGlobalFilter based on the
-          # live canary weight. Must be a valid URI for Spring Cloud Gateway to accept the route.
+          # Placeholder: WeightedRouting overwrites the target host and port on every request.
+          # It must still be a valid URI for Spring Cloud Gateway to accept the route.
           uri: http://localhost:8090
           predicates:
             - Path=/workload/**
           filters:
             - StripPrefix=1
+            - name: WeightedRouting
+              args:
+                stable-uri: ${statecraft.workload.stable-uri:http://localhost:8090}
+                canary-uri: ${statecraft.workload.canary-uri:http://localhost:8091}
+                # Identity for sticky routing: the header if present, else the cookie. A request with
+                # neither is assigned a session cookie. Leave a name blank to turn that mechanism off.
+                sticky-header: X-User-Id
+                sticky-cookie: statecraft_sticky
 
 statecraft:
-  workload:
-    stable-uri: http://localhost:8090
-    canary-uri: http://localhost:8091
+  weight:
+    # How often to re-read the current-weight key as a safety net behind Pub/Sub.
+    resync-interval-ms: 10000
 
 management:
   endpoints:

@@ -31,6 +31,11 @@ management:
     tags:
       application: ${spring.application.name}
       workload_version: ${statecraft.workload.version}
+    distribution:
+      # Without this there is no http_server_requests_seconds_bucket series, and the control plane's
+      # P99 query (histogram_quantile over those buckets) can never return data.
+      percentiles-histogram:
+        http.server.requests: true
 
 logging:
   level:

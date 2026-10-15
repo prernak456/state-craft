@@ -13,3 +13,5 @@ out/
 *.log
 
 docker/data/
+
+.stack/

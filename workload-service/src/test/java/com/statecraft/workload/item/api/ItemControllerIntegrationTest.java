@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -17,6 +18,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
 @Testcontainers
+@AutoConfigureObservability
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ItemControllerIntegrationTest {
 
@@ -57,6 +59,19 @@ class ItemControllerIntegrationTest {
         ResponseEntity<ItemController.VersionResponse> response =
                 restTemplate.getForEntity(url("/version"), ItemController.VersionResponse.class);
         assertThat(response.getBody().workloadVersion()).isEqualTo("stable");
+    }
+
+    @Test
+    void exposesTheMetricsTheControlPlaneQueries() {
+        restTemplate.getForEntity(url("/version"), String.class);
+
+        String metrics = restTemplate.getForObject(url("/actuator/prometheus"), String.class);
+
+        assertThat(metrics)
+                .as("histogram buckets are what histogram_quantile (the P99 query) reads")
+                .contains("http_server_requests_seconds_bucket{")
+                .as("the label the canary PromQL filters on")
+                .contains("workload_version=\"stable\"");
     }
 
     private String url(String path) {
