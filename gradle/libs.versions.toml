@@ -4,7 +4,7 @@ springBoot = "3.3.5"
 springDependencyManagement = "1.1.6"
 springCloud = "2023.0.3"
 redisson = "3.34.1"
-testcontainers = "1.20.1"
+testcontainers = "1.21.4"
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "springBoot" }

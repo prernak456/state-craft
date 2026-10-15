@@ -11,6 +11,9 @@ dependencyManagement {
 dependencies {
     implementation(project(":common-lib"))
 
+    // No REST API here, but a servlet container is what actually serves /actuator/health and
+    // /actuator/prometheus (and makes server.port mean anything) for this otherwise headless service.
+    implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.kafka:spring-kafka")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
