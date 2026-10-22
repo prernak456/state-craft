@@ -28,9 +28,14 @@ public class RollbackSagaOrchestrator {
         this.weightPublisher = weightPublisher;
     }
 
-    public void rollback(String breachedMetric, double observedValue) {
+    /**
+     * @param triggeredAtVersion the weight version in force when the breach was first observed —
+     *                           see {@link OutboxWriter#recordRollbackDecision} for why this is
+     *                           the key that makes a retry from a different instance safe.
+     */
+    public void rollback(String breachedMetric, double observedValue, long triggeredAtVersion) {
         log.warn("Rolling back canary: {}={}", breachedMetric, observedValue);
-        outboxWriter.recordRollbackDecision(DEPLOYMENT_ID, breachedMetric, observedValue);
+        outboxWriter.recordRollbackDecision(DEPLOYMENT_ID, breachedMetric, observedValue, triggeredAtVersion);
         weightPublisher.publish(0, "rollback:" + breachedMetric);
     }
 }
