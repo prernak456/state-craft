@@ -1,5 +1,6 @@
 package com.statecraft.controlplane.canary;
 
+import com.statecraft.common.messaging.CanaryWeightUpdate;
 import com.statecraft.controlplane.canary.leader.LeaderElectionService;
 import com.statecraft.controlplane.canary.metrics.MetricSample;
 import com.statecraft.controlplane.canary.metrics.PromQueries;
@@ -160,9 +161,13 @@ public class WeightDecisionEngine {
 
     private void triggerRollback(String breachedMetric, double observedValue) {
         log.warn("Canary breached {} ({}); rolling back", breachedMetric, observedValue);
+        // The version in force right now is read fresh (not from this instance's own local state)
+        // because it must be the one fact a dead leader's retry and this instance would agree on:
+        // see OutboxWriter#recordRollbackDecision for why that makes a cross-instance retry safe.
+        long triggeredAtVersion = weightPublisher.current().map(CanaryWeightUpdate::version).orElse(0L);
         // If the saga throws (e.g. the database is down), state is left untouched and the next tick
         // sees the same breach and retries; halting first would strand the gateway at the old weight.
-        rollbackSagaOrchestrator.rollback(breachedMetric, observedValue);
+        rollbackSagaOrchestrator.rollback(breachedMetric, observedValue, triggeredAtVersion);
         currentWeightPercent.set(0);
         halted.set(true);
         log.warn("Rollback recorded; decision loop halted until resume()");

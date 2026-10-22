@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -98,7 +99,7 @@ class WeightDecisionEngineTest {
         metrics(new MetricSample.Value(900), HEALTHY_ERRORS);
         engine.evaluate();
 
-        verify(saga).rollback("p99_latency_ms", 900);
+        verify(saga).rollback("p99_latency_ms", 900, 0L);
         assertThat(engine.currentWeightPercent()).isZero();
         assertThat(engine.isHalted()).isTrue();
     }
@@ -167,7 +168,7 @@ class WeightDecisionEngineTest {
 
         engine.evaluate();
 
-        verify(saga).rollback("p99_latency_ms", 900);
+        verify(saga).rollback("p99_latency_ms", 900, 0L);
         assertThat(engine.currentWeightPercent()).isZero();
         assertThat(engine.isHalted()).isTrue();
     }
@@ -178,7 +179,7 @@ class WeightDecisionEngineTest {
 
         engine.evaluate();
 
-        verify(saga).rollback("5xx_rate", 0.2);
+        verify(saga).rollback("5xx_rate", 0.2, 0L);
         assertThat(engine.isHalted()).isTrue();
         verify(publisher, never()).publish(anyInt(), anyString());
     }
@@ -192,7 +193,7 @@ class WeightDecisionEngineTest {
         engine.evaluate();
         engine.evaluate();
 
-        verify(saga).rollback(anyString(), anyDouble());
+        verify(saga).rollback(anyString(), anyDouble(), anyLong());
         verify(publisher, never()).publish(anyInt(), anyString());
         assertThat(engine.currentWeightPercent()).isZero();
     }
@@ -215,7 +216,8 @@ class WeightDecisionEngineTest {
         metrics(HEALTHY_P99, HEALTHY_ERRORS);
         engine.evaluate();
         metrics(new MetricSample.Value(900), HEALTHY_ERRORS);
-        doThrow(new IllegalStateException("database down")).doNothing().when(saga).rollback(eq("p99_latency_ms"), anyDouble());
+        doThrow(new IllegalStateException("database down")).doNothing()
+                .when(saga).rollback(eq("p99_latency_ms"), anyDouble(), anyLong());
 
         assertThatThrownBy(() -> engine.evaluate()).isInstanceOf(IllegalStateException.class);
         assertThat(engine.isHalted()).isFalse();
@@ -225,7 +227,21 @@ class WeightDecisionEngineTest {
 
         assertThat(engine.isHalted()).isTrue();
         assertThat(engine.currentWeightPercent()).isZero();
-        verify(saga, org.mockito.Mockito.times(2)).rollback("p99_latency_ms", 900);
+        verify(saga, org.mockito.Mockito.times(2)).rollback("p99_latency_ms", 900, 0L);
+    }
+
+    @Test
+    void rollbackIsTriggeredWithTheVersionPublishedWhenTheBreachWasObserved() {
+        // "published(...)" below stamps the update with version 5 — a different leader instance
+        // independently detecting the same still-unresolved breach would read this same value from
+        // Redis and compute the same key, which is what lets OutboxWriter recognize a retry from a
+        // different instance as a duplicate instead of a new breach.
+        when(publisher.current()).thenReturn(Optional.of(published(40, "progressive-rollout")));
+        metrics(new MetricSample.Value(900), HEALTHY_ERRORS);
+
+        engine.evaluate();
+
+        verify(saga).rollback("p99_latency_ms", 900, 5L);
     }
 
     // ------------------------------------------------------------ taking over published state

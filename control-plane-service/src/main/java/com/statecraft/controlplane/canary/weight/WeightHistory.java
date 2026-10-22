@@ -26,13 +26,28 @@ public class WeightHistory {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
+    /**
+     * The weight version in force when this decision's breach was first observed, or {@code null}
+     * for a non-rollback entry. Rollback rows use it as an idempotency key (see migration V3): a
+     * standby that takes over mid-rollback and independently re-detects the same still-unresolved
+     * breach computes this same value, so its write is recognized as a duplicate instead of
+     * durably recording the same decision twice.
+     */
+    @Column(name = "triggered_at_version")
+    private Long triggeredAtVersion;
+
     protected WeightHistory() {
     }
 
     public WeightHistory(int canaryWeightPercent, String reason, Instant createdAt) {
+        this(canaryWeightPercent, reason, createdAt, null);
+    }
+
+    public WeightHistory(int canaryWeightPercent, String reason, Instant createdAt, Long triggeredAtVersion) {
         this.canaryWeightPercent = canaryWeightPercent;
         this.reason = reason;
         this.createdAt = createdAt;
+        this.triggeredAtVersion = triggeredAtVersion;
     }
 
     public Long getId() {
@@ -49,5 +64,9 @@ public class WeightHistory {
 
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    public Long getTriggeredAtVersion() {
+        return triggeredAtVersion;
     }
 }

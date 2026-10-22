@@ -3,6 +3,7 @@ package com.statecraft.controlplane.canary.outbox;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.statecraft.controlplane.canary.weight.WeightHistoryRepository;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -48,13 +49,42 @@ class OutboxWriterIntegrationTest {
     @Autowired
     private OutboxEventRepository outboxEventRepository;
 
+    @BeforeEach
+    void freshState() {
+        outboxEventRepository.deleteAll();
+        weightHistoryRepository.deleteAll();
+    }
+
     @Test
     void recordsWeightHistoryAndOutboxEventAtomically() {
-        outboxWriter.recordRollbackDecision("workload-service", "p99_latency_ms", 650.0);
+        outboxWriter.recordRollbackDecision("workload-service", "p99_latency_ms", 650.0, 7L);
 
         assertThat(weightHistoryRepository.findAll()).hasSize(1);
         assertThat(outboxEventRepository.findAll()).hasSize(1);
         assertThat(outboxEventRepository.findAll().get(0).getEventType()).isEqualTo("DEPLOYMENT_ROLLBACK");
         assertThat(outboxEventRepository.findAll().get(0).getPayload()).contains("p99_latency_ms");
+    }
+
+    @Test
+    void aSecondCallForTheSameTriggeringVersionIsNotDuplicated() {
+        // Models two different control-plane instances both reacting to the same still-unresolved
+        // breach: the first one died before publishing the weight cut, so a standby that takes over
+        // independently re-detects it and calls this again with the same triggeredAtVersion.
+        outboxWriter.recordRollbackDecision("workload-service", "p99_latency_ms", 650.0, 12L);
+
+        outboxWriter.recordRollbackDecision("workload-service", "p99_latency_ms", 650.0, 12L);
+
+        assertThat(weightHistoryRepository.findAll()).hasSize(1);
+        assertThat(outboxEventRepository.findAll()).hasSize(1);
+    }
+
+    @Test
+    void aLaterBreachAtADifferentVersionIsRecordedAsItsOwnRow() {
+        outboxWriter.recordRollbackDecision("workload-service", "p99_latency_ms", 650.0, 12L);
+
+        outboxWriter.recordRollbackDecision("workload-service", "p99_latency_ms", 700.0, 30L);
+
+        assertThat(weightHistoryRepository.findAll()).hasSize(2);
+        assertThat(outboxEventRepository.findAll()).hasSize(2);
     }
 }
