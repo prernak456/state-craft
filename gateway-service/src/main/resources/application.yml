@@ -23,6 +23,9 @@ spring:
               args:
                 stable-uri: ${statecraft.workload.stable-uri:http://localhost:8090}
                 canary-uri: ${statecraft.workload.canary-uri:http://localhost:8091}
+                # Which deployment's weight this route follows (Phase 3: the weight protocol is
+                # scoped per deployment, not one global value).
+                deployment-id: workload-service
                 # Identity for sticky routing: the header if present, else the cookie. A request with
                 # neither is assigned a session cookie. Leave a name blank to turn that mechanism off.
                 sticky-header: X-User-Id

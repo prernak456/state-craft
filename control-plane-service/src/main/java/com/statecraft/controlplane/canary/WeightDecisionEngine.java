@@ -49,6 +49,7 @@ public class WeightDecisionEngine {
     private final WeightPublisher weightPublisher;
     private final RollbackSagaOrchestrator rollbackSagaOrchestrator;
 
+    private final String deploymentId;
     private final int targetWeightPercent;
     private final int stepPercent;
     private final double p99ThresholdMs;
@@ -58,11 +59,19 @@ public class WeightDecisionEngine {
     private final AtomicBoolean halted = new AtomicBoolean(false);
     private final AtomicBoolean adoptedPublishedState = new AtomicBoolean(false);
 
+    /**
+     * {@code deploymentId} is a single configured value for now (default: {@code "workload-service"},
+     * matching the one deployment this loop has always managed) rather than something the engine
+     * discovers dynamically. Phase 3's per-deployment evaluator (not yet built) replaces this whole
+     * class with one that watches every active deployment; this field only carries the weight
+     * protocol's new per-deployment scoping through today's still-single-deployment loop.
+     */
     public WeightDecisionEngine(
             LeaderElectionService leaderElectionService,
             PrometheusClient prometheusClient,
             WeightPublisher weightPublisher,
             RollbackSagaOrchestrator rollbackSagaOrchestrator,
+            @Value("${statecraft.canary.deployment-id:workload-service}") String deploymentId,
             @Value("${statecraft.canary.target-weight-percent:50}") int targetWeightPercent,
             @Value("${statecraft.canary.step-percent:10}") int stepPercent,
             @Value("${statecraft.canary.p99-threshold-ms:500}") double p99ThresholdMs,
@@ -71,6 +80,7 @@ public class WeightDecisionEngine {
         this.prometheusClient = prometheusClient;
         this.weightPublisher = weightPublisher;
         this.rollbackSagaOrchestrator = rollbackSagaOrchestrator;
+        this.deploymentId = deploymentId;
         this.targetWeightPercent = targetWeightPercent;
         this.stepPercent = stepPercent;
         this.p99ThresholdMs = p99ThresholdMs;
@@ -124,13 +134,13 @@ public class WeightDecisionEngine {
 
         int next = Math.min(targetWeightPercent, current + stepPercent);
         currentWeightPercent.set(next);
-        weightPublisher.publish(next, "progressive-rollout");
+        weightPublisher.publish(deploymentId, next, "progressive-rollout");
         log.info("Canary weight advanced to {}% (target {}%)", next, targetWeightPercent);
     }
 
     private boolean adoptPublishedState() {
         try {
-            weightPublisher.current().ifPresent(published -> {
+            weightPublisher.current(deploymentId).ifPresent(published -> {
                 currentWeightPercent.set(published.canaryWeightPercent());
                 boolean rolledBack = published.reason() != null && published.reason().startsWith("rollback");
                 halted.set(rolledBack);
@@ -164,10 +174,10 @@ public class WeightDecisionEngine {
         // The version in force right now is read fresh (not from this instance's own local state)
         // because it must be the one fact a dead leader's retry and this instance would agree on:
         // see OutboxWriter#recordRollbackDecision for why that makes a cross-instance retry safe.
-        long triggeredAtVersion = weightPublisher.current().map(CanaryWeightUpdate::version).orElse(0L);
+        long triggeredAtVersion = weightPublisher.current(deploymentId).map(CanaryWeightUpdate::version).orElse(0L);
         // If the saga throws (e.g. the database is down), state is left untouched and the next tick
         // sees the same breach and retries; halting first would strand the gateway at the old weight.
-        rollbackSagaOrchestrator.rollback(breachedMetric, observedValue, triggeredAtVersion);
+        rollbackSagaOrchestrator.rollback(deploymentId, breachedMetric, observedValue, triggeredAtVersion);
         currentWeightPercent.set(0);
         halted.set(true);
         log.warn("Rollback recorded; decision loop halted until resume()");

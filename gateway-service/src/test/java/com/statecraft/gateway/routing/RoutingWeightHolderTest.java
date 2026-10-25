@@ -23,7 +23,7 @@ class RoutingWeightHolderTest {
     @BeforeEach
     void setUp() {
         registry = new SimpleMeterRegistry();
-        holder = new RoutingWeightHolder(registry);
+        holder = new RoutingWeightHolder(registry, "test-deployment");
     }
 
     private static RoutingWeight weight(int percent, long version) {
@@ -88,6 +88,15 @@ class RoutingWeightHolderTest {
 
         assertThat(registry.get("statecraft.gateway.canary.weight.percent").gauge().value()).isEqualTo(35);
         assertThat(registry.get("statecraft.gateway.canary.weight.version").gauge().value()).isEqualTo(9);
+    }
+
+    @Test
+    void metricsAndTheHolderItselfAreTaggedWithItsOwnDeploymentId() {
+        assertThat(holder.deploymentId()).isEqualTo("test-deployment");
+        assertThat(registry.get("statecraft.gateway.canary.weight.percent").tag("deployment", "test-deployment").gauge()).isNotNull();
+
+        RoutingWeightHolder other = new RoutingWeightHolder(new SimpleMeterRegistry(), "other-deployment");
+        assertThat(other.deploymentId()).isEqualTo("other-deployment");
     }
 
     @Test

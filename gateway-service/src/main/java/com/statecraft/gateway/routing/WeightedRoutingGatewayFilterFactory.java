@@ -2,6 +2,7 @@ package com.statecraft.gateway.routing;
 
 import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.GATEWAY_REQUEST_URL_ATTR;
 
+import com.statecraft.gateway.messaging.WeightSynchronizer;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.net.URI;
@@ -19,9 +20,15 @@ import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.util.UriComponentsBuilder;
 
 /**
- * Sends each request to the stable or the canary backend according to the live weight in
- * {@link RoutingWeightHolder}. Used on a route as {@code WeightedRouting} with {@code stable-uri},
- * {@code canary-uri} and optional sticky settings.
+ * Sends each request to the stable or the canary backend according to the live weight for that
+ * route's own deployment. Used on a route as {@code WeightedRouting} with {@code stable-uri},
+ * {@code canary-uri}, {@code deployment-id} and optional sticky settings.
+ * <p>
+ * Spring Cloud Gateway calls {@link #apply} once per route, at route-build time, not once per
+ * request. Each call creates its own {@link RoutingWeightHolder}, scoped to that route's
+ * {@code deployment-id}, and registers it with {@link WeightSynchronizer} — so two routes for two
+ * different deployments never share a weight, a metric, or a Redis subscription, and a tenth route
+ * costs one more holder, not a new class of coordination problem.
  * <p>
  * Spring Cloud Gateway resolves a route's target URL in {@link RouteToRequestUrlFilter} (order
  * 10000) and consumes it in the Netty routing filter. This filter runs one step after the former
@@ -43,24 +50,20 @@ public class WeightedRoutingGatewayFilterFactory
     public static final int ORDER = RouteToRequestUrlFilter.ROUTE_TO_URL_FILTER_ORDER + 1;
     public static final String ROUTED_TO_HEADER = "X-Statecraft-Routed-To";
 
-    private final RoutingWeightHolder weightHolder;
     private final RoutingDecider decider;
-    private final Counter routedStable;
-    private final Counter routedCanary;
+    private final MeterRegistry registry;
+    private final WeightSynchronizer weightSynchronizer;
 
-    public WeightedRoutingGatewayFilterFactory(RoutingWeightHolder weightHolder, RoutingDecider decider, MeterRegistry registry) {
+    public WeightedRoutingGatewayFilterFactory(RoutingDecider decider, MeterRegistry registry, WeightSynchronizer weightSynchronizer) {
         super(Config.class);
-        this.weightHolder = weightHolder;
         this.decider = decider;
-        this.routedStable = Counter.builder("statecraft.gateway.routed").tag("target", "stable")
-                .description("Requests routed, by chosen backend").register(registry);
-        this.routedCanary = Counter.builder("statecraft.gateway.routed").tag("target", "canary")
-                .description("Requests routed, by chosen backend").register(registry);
+        this.registry = registry;
+        this.weightSynchronizer = weightSynchronizer;
     }
 
     @Override
     public List<String> shortcutFieldOrder() {
-        return List.of("stableUri", "canaryUri");
+        return List.of("stableUri", "canaryUri", "deploymentId");
     }
 
     @Override
@@ -68,6 +71,20 @@ public class WeightedRoutingGatewayFilterFactory
         if (config.getStableUri() == null || config.getCanaryUri() == null) {
             throw new IllegalArgumentException("WeightedRouting requires both stable-uri and canary-uri");
         }
+        if (!StringUtils.hasText(config.getDeploymentId())) {
+            throw new IllegalArgumentException("WeightedRouting requires deployment-id");
+        }
+
+        RoutingWeightHolder weightHolder = new RoutingWeightHolder(registry, config.getDeploymentId());
+        weightSynchronizer.register(weightHolder);
+
+        Counter routedStable = Counter.builder("statecraft.gateway.routed")
+                .tag("target", "stable").tag("deployment", config.getDeploymentId())
+                .description("Requests routed, by chosen backend").register(registry);
+        Counter routedCanary = Counter.builder("statecraft.gateway.routed")
+                .tag("target", "canary").tag("deployment", config.getDeploymentId())
+                .description("Requests routed, by chosen backend").register(registry);
+
         return new OrderedGatewayFilter((exchange, chain) -> {
             Identity identity = identify(exchange, config);
             RoutingTarget target = decider.decide(weightHolder.current().canaryPercent(), identity.key());
@@ -119,6 +136,7 @@ public class WeightedRoutingGatewayFilterFactory
 
         private URI stableUri;
         private URI canaryUri;
+        private String deploymentId;
         private String stickyHeader = "X-User-Id";
         private String stickyCookie = "statecraft_sticky";
         private boolean assignStickyCookie = true;
@@ -137,6 +155,14 @@ public class WeightedRoutingGatewayFilterFactory
 
         public void setCanaryUri(URI canaryUri) {
             this.canaryUri = canaryUri;
+        }
+
+        public String getDeploymentId() {
+            return deploymentId;
+        }
+
+        public void setDeploymentId(String deploymentId) {
+            this.deploymentId = deploymentId;
         }
 
         public String getStickyHeader() {

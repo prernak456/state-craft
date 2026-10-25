@@ -16,9 +16,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * Publishes canary weight decisions for every gateway-service instance. One Lua script does three
- * things atomically: stamp the update with the next version, store it as the current weight (so a
- * gateway that starts late can read it), and publish it on Pub/Sub. See
+ * Publishes canary weight decisions, scoped per deployment, for every gateway-service instance
+ * routing that deployment. One Lua script does three things atomically: stamp the update with the
+ * next version for that deployment, store it as its current weight (so a gateway that starts late
+ * can read it), and publish it on that deployment's own Pub/Sub channel. See
  * {@link CanaryWeightUpdate#version()} for why gateways order updates by that version.
  */
 @Component
@@ -35,9 +36,9 @@ public class WeightPublisher {
         this.objectMapper = objectMapper;
     }
 
-    /** The latest published update, if any. This is the source of truth the gateways also resync from. */
-    public Optional<CanaryWeightUpdate> current() {
-        String json = redissonClient.<String>getBucket(RedisChannels.CANARY_WEIGHT_CURRENT, StringCodec.INSTANCE).get();
+    /** The latest published update for this deployment, if any. The source of truth gateways also resync from. */
+    public Optional<CanaryWeightUpdate> current(String deploymentId) {
+        String json = redissonClient.<String>getBucket(RedisChannels.canaryWeightCurrentKey(deploymentId), StringCodec.INSTANCE).get();
         if (json == null) {
             return Optional.empty();
         }
@@ -48,23 +49,24 @@ public class WeightPublisher {
         }
     }
 
-    public CanaryWeightUpdate publish(int canaryWeightPercent, String reason) {
+    public CanaryWeightUpdate publish(String deploymentId, int canaryWeightPercent, String reason) {
         // Validates the range before anything is written to Redis.
-        new CanaryWeightUpdate(canaryWeightPercent, reason, Instant.now(), 0);
+        new CanaryWeightUpdate(deploymentId, canaryWeightPercent, reason, Instant.now(), 0);
 
         String message = redissonClient.getScript(StringCodec.INSTANCE).eval(
                 RScript.Mode.READ_WRITE,
                 publishScript,
                 RScript.ReturnType.VALUE,
-                List.of(RedisChannels.CANARY_WEIGHT_VERSION, RedisChannels.CANARY_WEIGHT_CURRENT),
+                List.of(RedisChannels.canaryWeightVersionKey(deploymentId), RedisChannels.canaryWeightCurrentKey(deploymentId)),
+                deploymentId,
                 String.valueOf(canaryWeightPercent),
                 reason,
                 Instant.now().toString(),
-                RedisChannels.CANARY_WEIGHT_UPDATES);
+                RedisChannels.canaryWeightUpdatesChannel(deploymentId));
 
         try {
             CanaryWeightUpdate published = objectMapper.readValue(message, CanaryWeightUpdate.class);
-            log.info("Published weight={}% reason={} version={}", canaryWeightPercent, reason, published.version());
+            log.info("Published weight={}% reason={} version={} deployment={}", canaryWeightPercent, reason, published.version(), deploymentId);
             return published;
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Redis returned an unreadable weight update: " + message, e);

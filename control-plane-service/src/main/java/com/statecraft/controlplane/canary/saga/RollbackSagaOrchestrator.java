@@ -18,7 +18,6 @@ import org.springframework.stereotype.Component;
 public class RollbackSagaOrchestrator {
 
     private static final Logger log = LoggerFactory.getLogger(RollbackSagaOrchestrator.class);
-    private static final String DEPLOYMENT_ID = "workload-service";
 
     private final OutboxWriter outboxWriter;
     private final WeightPublisher weightPublisher;
@@ -29,13 +28,16 @@ public class RollbackSagaOrchestrator {
     }
 
     /**
+     * @param deploymentId       which deployment breached. Previously hardcoded to a fixed string;
+     *                           now supplied by the caller, which is the one that knows which
+     *                           deployment's evaluation actually triggered this.
      * @param triggeredAtVersion the weight version in force when the breach was first observed —
      *                           see {@link OutboxWriter#recordRollbackDecision} for why this is
      *                           the key that makes a retry from a different instance safe.
      */
-    public void rollback(String breachedMetric, double observedValue, long triggeredAtVersion) {
-        log.warn("Rolling back canary: {}={}", breachedMetric, observedValue);
-        outboxWriter.recordRollbackDecision(DEPLOYMENT_ID, breachedMetric, observedValue, triggeredAtVersion);
-        weightPublisher.publish(0, "rollback:" + breachedMetric);
+    public void rollback(String deploymentId, String breachedMetric, double observedValue, long triggeredAtVersion) {
+        log.warn("Rolling back canary for deployment {}: {}={}", deploymentId, breachedMetric, observedValue);
+        outboxWriter.recordRollbackDecision(deploymentId, breachedMetric, observedValue, triggeredAtVersion);
+        weightPublisher.publish(deploymentId, 0, "rollback:" + breachedMetric);
     }
 }

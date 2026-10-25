@@ -23,6 +23,10 @@ statecraft:
   prometheus:
     base-url: http://localhost:9090
   canary:
+    # Which deployment this loop manages. One configured value for now, matching the one
+    # deployment it has always driven — Phase 3's per-deployment evaluator (not yet built) replaces
+    # this whole loop with one that discovers active deployments instead of being told one.
+    deployment-id: workload-service
     target-weight-percent: 50
     step-percent: 10
     p99-threshold-ms: 500

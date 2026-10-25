@@ -33,6 +33,9 @@ import org.testcontainers.utility.DockerImageName;
 @Testcontainers
 class WeightPublisherIntegrationTest {
 
+    private static final String DEPLOYMENT_ID = "checkout-service";
+    private static final String OTHER_DEPLOYMENT_ID = "search-service";
+
     @Container
     static final GenericContainer<?> REDIS = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
             .withExposedPorts(6379);
@@ -59,19 +62,20 @@ class WeightPublisherIntegrationTest {
         publisher = new WeightPublisher(redisson, MAPPER);
     }
 
-    private CanaryWeightUpdate storedCurrent() throws Exception {
-        String json = redisson.<String>getBucket(RedisChannels.CANARY_WEIGHT_CURRENT, StringCodec.INSTANCE).get();
+    private CanaryWeightUpdate storedCurrent(String deploymentId) throws Exception {
+        String json = redisson.<String>getBucket(RedisChannels.canaryWeightCurrentKey(deploymentId), StringCodec.INSTANCE).get();
         return MAPPER.readValue(json, CanaryWeightUpdate.class);
     }
 
     @Test
     void versionsIncreaseByOneAndTheCurrentKeyHoldsTheLatestUpdate() throws Exception {
-        CanaryWeightUpdate first = publisher.publish(10, "progressive-rollout");
-        CanaryWeightUpdate second = publisher.publish(20, "progressive-rollout");
-        CanaryWeightUpdate third = publisher.publish(0, "rollback:p99_latency_ms");
+        CanaryWeightUpdate first = publisher.publish(DEPLOYMENT_ID, 10, "progressive-rollout");
+        CanaryWeightUpdate second = publisher.publish(DEPLOYMENT_ID, 20, "progressive-rollout");
+        CanaryWeightUpdate third = publisher.publish(DEPLOYMENT_ID, 0, "rollback:p99_latency_ms");
 
         assertThat(List.of(first.version(), second.version(), third.version())).containsExactly(1L, 2L, 3L);
-        assertThat(storedCurrent()).isEqualTo(third);
+        assertThat(storedCurrent(DEPLOYMENT_ID)).isEqualTo(third);
+        assertThat(third.deploymentId()).isEqualTo(DEPLOYMENT_ID);
         assertThat(third.canaryWeightPercent()).isZero();
         assertThat(third.reason()).isEqualTo("rollback:p99_latency_ms");
         assertThat(third.issuedAt()).isNotNull();
@@ -80,7 +84,7 @@ class WeightPublisherIntegrationTest {
     @Test
     void subscribersReceiveEveryUpdateInVersionOrder() {
         List<CanaryWeightUpdate> received = new CopyOnWriteArrayList<>();
-        redisson.getTopic(RedisChannels.CANARY_WEIGHT_UPDATES, StringCodec.INSTANCE).addListener(String.class, (channel, json) -> {
+        redisson.getTopic(RedisChannels.canaryWeightUpdatesChannel(DEPLOYMENT_ID), StringCodec.INSTANCE).addListener(String.class, (channel, json) -> {
             try {
                 received.add(MAPPER.readValue(json, CanaryWeightUpdate.class));
             } catch (Exception e) {
@@ -88,9 +92,9 @@ class WeightPublisherIntegrationTest {
             }
         });
 
-        publisher.publish(10, "a");
-        publisher.publish(25, "b");
-        publisher.publish(50, "c");
+        publisher.publish(DEPLOYMENT_ID, 10, "a");
+        publisher.publish(DEPLOYMENT_ID, 25, "b");
+        publisher.publish(DEPLOYMENT_ID, 50, "c");
 
         await().atMost(Duration.ofSeconds(5)).until(() -> received.size() == 3);
         assertThat(received).extracting(CanaryWeightUpdate::version).containsExactly(1L, 2L, 3L);
@@ -99,28 +103,41 @@ class WeightPublisherIntegrationTest {
 
     @Test
     void currentIsEmptyBeforeAnyPublishThenReturnsTheLatestUpdate() {
-        assertThat(publisher.current()).isEmpty();
+        assertThat(publisher.current(DEPLOYMENT_ID)).isEmpty();
 
-        publisher.publish(10, "first");
-        CanaryWeightUpdate latest = publisher.publish(30, "second");
+        publisher.publish(DEPLOYMENT_ID, 10, "first");
+        CanaryWeightUpdate latest = publisher.publish(DEPLOYMENT_ID, 30, "second");
 
-        assertThat(publisher.current()).contains(latest);
+        assertThat(publisher.current(DEPLOYMENT_ID)).contains(latest);
+    }
+
+    @Test
+    void twoDeploymentsHaveIndependentVersionsAndNeitherSeesTheOthersUpdates() {
+        publisher.publish(DEPLOYMENT_ID, 10, "a");
+        publisher.publish(DEPLOYMENT_ID, 20, "b");
+        CanaryWeightUpdate otherFirst = publisher.publish(OTHER_DEPLOYMENT_ID, 50, "c");
+
+        // The other deployment's own version counter starts fresh at 1, unaffected by DEPLOYMENT_ID's two prior publishes.
+        assertThat(otherFirst.version()).isEqualTo(1L);
+        assertThat(publisher.current(DEPLOYMENT_ID)).get().extracting(CanaryWeightUpdate::canaryWeightPercent).isEqualTo(20);
+        assertThat(publisher.current(OTHER_DEPLOYMENT_ID)).get().extracting(CanaryWeightUpdate::canaryWeightPercent).isEqualTo(50);
     }
 
     @Test
     void anUnreadableStoredWeightIsReportedNotSilentlyTreatedAsEmpty() {
-        redisson.<String>getBucket(RedisChannels.CANARY_WEIGHT_CURRENT, StringCodec.INSTANCE).set("garbage");
+        redisson.<String>getBucket(RedisChannels.canaryWeightCurrentKey(DEPLOYMENT_ID), StringCodec.INSTANCE).set("garbage");
 
-        assertThatThrownBy(() -> publisher.current()).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> publisher.current(DEPLOYMENT_ID)).isInstanceOf(IllegalStateException.class);
     }
 
     @Test
     void anOutOfRangeWeightIsRejectedBeforeRedisIsTouched() {
-        assertThatThrownBy(() -> publisher.publish(101, "bad")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> publisher.publish(-1, "bad")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> publisher.publish(DEPLOYMENT_ID, 101, "bad")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> publisher.publish(DEPLOYMENT_ID, -1, "bad")).isInstanceOf(IllegalArgumentException.class);
 
-        assertThat(redisson.getKeys().countExists(RedisChannels.CANARY_WEIGHT_VERSION, RedisChannels.CANARY_WEIGHT_CURRENT)).isZero();
-        assertThat(publisher.publish(5, "ok").version()).isEqualTo(1L);
+        assertThat(redisson.getKeys().countExists(
+                RedisChannels.canaryWeightVersionKey(DEPLOYMENT_ID), RedisChannels.canaryWeightCurrentKey(DEPLOYMENT_ID))).isZero();
+        assertThat(publisher.publish(DEPLOYMENT_ID, 5, "ok").version()).isEqualTo(1L);
     }
 
     @Test
@@ -135,7 +152,7 @@ class WeightPublisherIntegrationTest {
                 futures.add(pool.submit(() -> {
                     List<Long> versions = new ArrayList<>();
                     for (int i = 0; i < perThread; i++) {
-                        versions.add(publisher.publish(weight, "load").version());
+                        versions.add(publisher.publish(DEPLOYMENT_ID, weight, "load").version());
                     }
                     return versions;
                 }));
@@ -148,7 +165,7 @@ class WeightPublisherIntegrationTest {
             assertThat(all).hasSize(threads * perThread);
             assertThat(all.stream().sorted().collect(Collectors.toList()))
                     .containsExactlyElementsOf(java.util.stream.LongStream.rangeClosed(1, threads * perThread).boxed().toList());
-            assertThat(storedCurrent().version()).isEqualTo((long) threads * perThread);
+            assertThat(storedCurrent(DEPLOYMENT_ID).version()).isEqualTo((long) threads * perThread);
         } finally {
             pool.shutdownNow();
         }

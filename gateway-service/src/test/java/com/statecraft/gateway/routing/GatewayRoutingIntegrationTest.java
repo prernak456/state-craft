@@ -6,6 +6,7 @@ import static org.awaitility.Awaitility.await;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.statecraft.common.messaging.CanaryWeightScripts;
 import com.statecraft.common.messaging.RedisChannels;
+import com.statecraft.gateway.messaging.WeightSynchronizer;
 import com.sun.net.httpserver.HttpServer;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.io.IOException;
@@ -56,6 +57,8 @@ import org.testcontainers.utility.DockerImageName;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class GatewayRoutingIntegrationTest {
 
+    private static final String DEPLOYMENT_ID = "workload-service"; // matches application.yml's configured route
+
     @Container
     static final GenericContainer<?> REDIS = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
             .withExposedPorts(6379);
@@ -80,7 +83,7 @@ class GatewayRoutingIntegrationTest {
     @Autowired
     RedissonClient redisson;
     @Autowired
-    RoutingWeightHolder holder;
+    WeightSynchronizer weightSynchronizer;
     @Autowired
     MeterRegistry registry;
 
@@ -88,15 +91,20 @@ class GatewayRoutingIntegrationTest {
 
     // ---------------------------------------------------------------- helpers
 
+    private RoutingWeightHolder holder() {
+        return weightSynchronizer.holderFor(DEPLOYMENT_ID)
+                .orElseThrow(() -> new AssertionError("No holder registered for " + DEPLOYMENT_ID));
+    }
+
     /** Publishes through the same atomic script WeightPublisher uses, then waits until this gateway has it. */
     private long setWeight(int percent) {
         String message = redisson.getScript(StringCodec.INSTANCE).eval(
                 RScript.Mode.READ_WRITE, CanaryWeightScripts.publish(), RScript.ReturnType.VALUE,
-                List.of(RedisChannels.CANARY_WEIGHT_VERSION, RedisChannels.CANARY_WEIGHT_CURRENT),
-                String.valueOf(percent), "test", Instant.now().toString(), RedisChannels.CANARY_WEIGHT_UPDATES);
+                List.of(RedisChannels.canaryWeightVersionKey(DEPLOYMENT_ID), RedisChannels.canaryWeightCurrentKey(DEPLOYMENT_ID)),
+                DEPLOYMENT_ID, String.valueOf(percent), "test", Instant.now().toString(), RedisChannels.canaryWeightUpdatesChannel(DEPLOYMENT_ID));
         try {
             long version = mapper.readTree(message).get("version").asLong();
-            await().atMost(Duration.ofSeconds(5)).until(() -> holder.current().version() >= version);
+            await().atMost(Duration.ofSeconds(5)).until(() -> holder().current().version() >= version);
             return version;
         } catch (IOException e) {
             throw new IllegalStateException(e);
@@ -238,12 +246,12 @@ class GatewayRoutingIntegrationTest {
         long version = setWeight(100);
         double staleBefore = registry.get("statecraft.gateway.weight.updates").tag("result", "stale").counter().count();
 
-        redisson.getTopic(RedisChannels.CANARY_WEIGHT_UPDATES, StringCodec.INSTANCE).publish(
-                "{\"canaryWeightPercent\":0,\"reason\":\"late\",\"issuedAt\":\"2020-01-01T00:00:00Z\",\"version\":" + (version - 1) + "}");
+        redisson.getTopic(RedisChannels.canaryWeightUpdatesChannel(DEPLOYMENT_ID), StringCodec.INSTANCE).publish(
+                "{\"deploymentId\":\"" + DEPLOYMENT_ID + "\",\"canaryWeightPercent\":0,\"reason\":\"late\",\"issuedAt\":\"2020-01-01T00:00:00Z\",\"version\":" + (version - 1) + "}");
 
         await().atMost(Duration.ofSeconds(5)).until(
                 () -> registry.get("statecraft.gateway.weight.updates").tag("result", "stale").counter().count() > staleBefore);
-        assertThat(holder.current().canaryPercent()).isEqualTo(100);
+        assertThat(holder().current().canaryPercent()).isEqualTo(100);
         assertThat(get().target()).isEqualTo("canary");
     }
 
@@ -251,10 +259,10 @@ class GatewayRoutingIntegrationTest {
     void aMalformedMessageIsDiscardedAndRoutingKeepsWorking() {
         setWeight(100);
 
-        redisson.getTopic(RedisChannels.CANARY_WEIGHT_UPDATES, StringCodec.INSTANCE).publish("this is not json");
+        redisson.getTopic(RedisChannels.canaryWeightUpdatesChannel(DEPLOYMENT_ID), StringCodec.INSTANCE).publish("this is not json");
 
         assertThat(get().target()).isEqualTo("canary");
-        assertThat(holder.current().canaryPercent()).isEqualTo(100);
+        assertThat(holder().current().canaryPercent()).isEqualTo(100);
     }
 
     @Test
@@ -346,8 +354,8 @@ class GatewayRoutingIntegrationTest {
     private void publishWithoutWaiting(int percent) {
         redisson.getScript(StringCodec.INSTANCE).eval(
                 RScript.Mode.READ_WRITE, CanaryWeightScripts.publish(), RScript.ReturnType.VALUE,
-                List.of(RedisChannels.CANARY_WEIGHT_VERSION, RedisChannels.CANARY_WEIGHT_CURRENT),
-                String.valueOf(percent), "test", Instant.now().toString(), RedisChannels.CANARY_WEIGHT_UPDATES);
+                List.of(RedisChannels.canaryWeightVersionKey(DEPLOYMENT_ID), RedisChannels.canaryWeightCurrentKey(DEPLOYMENT_ID)),
+                DEPLOYMENT_ID, String.valueOf(percent), "test", Instant.now().toString(), RedisChannels.canaryWeightUpdatesChannel(DEPLOYMENT_ID));
     }
 
     // ---------------------------------------------------------------- stub backend

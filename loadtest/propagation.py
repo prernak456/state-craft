@@ -19,6 +19,7 @@ import time
 
 REDIS = (os.environ.get("REDIS_HOST", "localhost"), int(os.environ.get("REDIS_PORT", "6379")))
 GATEWAY = (os.environ.get("GATEWAY_HOST", "localhost"), int(os.environ.get("GATEWAY_PORT", "8080")))
+DEPLOYMENT_ID = os.environ.get("DEPLOYMENT_ID", "workload-service")  # matches application.yml's configured route
 LUA = open(os.path.join(os.path.dirname(__file__), "..", "common-lib", "src", "main", "resources", "redis",
                         "publish-canary-weight.lua")).read()
 
@@ -34,8 +35,8 @@ def resp(*args):
 def publish(sock, percent):
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     t = time.perf_counter()
-    sock.sendall(resp("EVAL", LUA, 2, "statecraft:canary-weight:version", "statecraft:canary-weight:current",
-                      percent, "propagation-probe", now, "statecraft:canary-weight-updates"))
+    sock.sendall(resp("EVAL", LUA, 2, f"statecraft:canary-weight:version:{DEPLOYMENT_ID}", f"statecraft:canary-weight:current:{DEPLOYMENT_ID}",
+                      DEPLOYMENT_ID, percent, "propagation-probe", now, f"statecraft:canary-weight-updates:{DEPLOYMENT_ID}"))
     sock.recv(4096)
     return t
 
