@@ -40,16 +40,34 @@ public class Deployment {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    /**
+     * SLO thresholds for this deployment's own canary evaluation (Phase 3 step 2). Defaults match
+     * the global {@code statecraft.canary.*} values the single-deployment loop still uses today;
+     * once the per-deployment evaluator (steps 3-4) reads these instead of global config, setting a
+     * deployment's own values here is how its thresholds actually differ from another's.
+     */
+    @Column(name = "p99_threshold_ms", nullable = false)
+    private double p99ThresholdMs;
+
+    @Column(name = "error_rate_threshold", nullable = false)
+    private double errorRateThreshold;
+
     protected Deployment() {
     }
 
     public Deployment(UUID id, String serviceId, DeploymentState state, Instant now) {
+        this(id, serviceId, state, now, 500, 0.05);
+    }
+
+    public Deployment(UUID id, String serviceId, DeploymentState state, Instant now, double p99ThresholdMs, double errorRateThreshold) {
         this.id = id;
         this.serviceId = serviceId;
         this.state = state;
         this.lastFencingToken = 0;
         this.createdAt = now;
         this.updatedAt = now;
+        this.p99ThresholdMs = p99ThresholdMs;
+        this.errorRateThreshold = errorRateThreshold;
     }
 
     public UUID getId() {
@@ -74,5 +92,13 @@ public class Deployment {
 
     public Instant getUpdatedAt() {
         return updatedAt;
+    }
+
+    public double getP99ThresholdMs() {
+        return p99ThresholdMs;
+    }
+
+    public double getErrorRateThreshold() {
+        return errorRateThreshold;
     }
 }

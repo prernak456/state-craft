@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,14 +37,33 @@ public class DeploymentService {
     private final DeploymentRepository deploymentRepository;
     private final DeploymentTransitionRepository transitionRepository;
     private final DeploymentLeaderElector leaderElector;
+    private final double defaultP99ThresholdMs;
+    private final double defaultErrorRateThreshold;
 
     public DeploymentService(
             DeploymentRepository deploymentRepository,
             DeploymentTransitionRepository transitionRepository,
-            DeploymentLeaderElector leaderElector) {
+            DeploymentLeaderElector leaderElector,
+            @Value("${statecraft.canary.p99-threshold-ms:500}") double defaultP99ThresholdMs,
+            @Value("${statecraft.canary.error-rate-threshold:0.05}") double defaultErrorRateThreshold) {
         this.deploymentRepository = deploymentRepository;
         this.transitionRepository = transitionRepository;
         this.leaderElector = leaderElector;
+        this.defaultP99ThresholdMs = defaultP99ThresholdMs;
+        this.defaultErrorRateThreshold = defaultErrorRateThreshold;
+    }
+
+    /**
+     * Starts a deployment with the default SLO thresholds (today's global {@code statecraft.canary.*}
+     * values). {@code @Transactional} here too, not just on the overload below: Spring's proxy-based
+     * AOP only applies a method's own transactional boundary to calls that go through the proxy, and
+     * this method calling the other overload is a same-instance (self-invocation) call that bypasses
+     * it — so without this annotation here, a caller hitting this overload would get no transaction
+     * at all.
+     */
+    @Transactional
+    public Deployment startDeployment(String serviceId) {
+        return startDeployment(serviceId, null, null);
     }
 
     /**
@@ -51,12 +71,19 @@ public class DeploymentService {
      * for the same service are rejected by the database's partial unique index
      * (one active deployment per service), not by application-level locking — the per-deployment
      * lock only exists once a deployment id is already known.
+     *
+     * @param p99ThresholdMs     this deployment's own P99 breach threshold, or {@code null} to use
+     *                           the configured default
+     * @param errorRateThreshold this deployment's own 5xx-rate breach threshold, or {@code null} to
+     *                           use the configured default
      */
     @Transactional
-    public Deployment startDeployment(String serviceId) {
+    public Deployment startDeployment(String serviceId, Double p99ThresholdMs, Double errorRateThreshold) {
         UUID id = UUID.randomUUID();
         Instant now = Instant.now();
-        Deployment deployment = new Deployment(id, serviceId, DeploymentState.INIT, now);
+        Deployment deployment = new Deployment(id, serviceId, DeploymentState.INIT, now,
+                p99ThresholdMs != null ? p99ThresholdMs : defaultP99ThresholdMs,
+                errorRateThreshold != null ? errorRateThreshold : defaultErrorRateThreshold);
 
         try {
             deploymentRepository.saveAndFlush(deployment);
@@ -64,7 +91,8 @@ public class DeploymentService {
             throw new ActiveDeploymentExistsException(serviceId);
         }
         transitionRepository.save(new DeploymentTransition(id, null, DeploymentState.INIT, 0, "created", now));
-        log.info("Started deployment {} for service '{}'", id, serviceId);
+        log.info("Started deployment {} for service '{}' (p99-threshold-ms={}, error-rate-threshold={})",
+                id, serviceId, deployment.getP99ThresholdMs(), deployment.getErrorRateThreshold());
 
         return applyTransition(id, DeploymentState.EXPANDING, "start");
     }

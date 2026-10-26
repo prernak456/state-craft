@@ -29,7 +29,8 @@ public class DeploymentController {
     @PostMapping("/deployments")
     @ResponseStatus(HttpStatus.CREATED)
     public DeploymentResponse start(@Valid @RequestBody StartDeploymentRequest request) {
-        Deployment deployment = deploymentService.startDeployment(request.serviceId());
+        Deployment deployment = deploymentService.startDeployment(
+                request.serviceId(), request.p99ThresholdMs(), request.errorRateThreshold());
         return DeploymentResponse.from(deployment, deploymentService.getTransitionHistory(deployment.getId()));
     }
 
@@ -45,7 +46,12 @@ public class DeploymentController {
         return DeploymentResponse.from(deployment, deploymentService.getTransitionHistory(id));
     }
 
-    public record StartDeploymentRequest(@NotBlank String serviceId) {
+    /**
+     * {@code p99ThresholdMs} and {@code errorRateThreshold} are optional: omitted or {@code null}
+     * means "use the configured default" (today's global {@code statecraft.canary.*} values),
+     * exactly as if this deployment had never set its own.
+     */
+    public record StartDeploymentRequest(@NotBlank String serviceId, Double p99ThresholdMs, Double errorRateThreshold) {
     }
 
     public record DeploymentResponse(
@@ -55,6 +61,8 @@ public class DeploymentController {
             long lastFencingToken,
             Instant createdAt,
             Instant updatedAt,
+            double p99ThresholdMs,
+            double errorRateThreshold,
             List<TransitionResponse> history) {
 
         static DeploymentResponse from(Deployment deployment, List<DeploymentTransition> history) {
@@ -65,6 +73,8 @@ public class DeploymentController {
                     deployment.getLastFencingToken(),
                     deployment.getCreatedAt(),
                     deployment.getUpdatedAt(),
+                    deployment.getP99ThresholdMs(),
+                    deployment.getErrorRateThreshold(),
                     history.stream().map(TransitionResponse::from).toList());
         }
     }

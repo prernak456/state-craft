@@ -87,7 +87,7 @@ class DeploymentControllerIntegrationTest {
 
         ResponseEntity<DeploymentApiExceptionHandler.ErrorResponse> second = restTemplate.postForEntity(
                 url("/deployments"),
-                new DeploymentController.StartDeploymentRequest(serviceId),
+                new DeploymentController.StartDeploymentRequest(serviceId, null, null),
                 DeploymentApiExceptionHandler.ErrorResponse.class);
 
         assertThat(second.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
@@ -100,10 +100,40 @@ class DeploymentControllerIntegrationTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
+    @Test
+    void omittedThresholdsDefaultToTheConfiguredGlobalValues() {
+        String serviceId = "search-service-" + UUID.randomUUID();
+
+        DeploymentController.DeploymentResponse body = start(serviceId).getBody();
+
+        assertThat(body.p99ThresholdMs()).isEqualTo(500);
+        assertThat(body.errorRateThreshold()).isEqualTo(0.05);
+    }
+
+    @Test
+    void customThresholdsAreStoredAndReturned() {
+        String serviceId = "inventory-service-" + UUID.randomUUID();
+
+        ResponseEntity<DeploymentController.DeploymentResponse> created = restTemplate.postForEntity(
+                url("/deployments"),
+                new DeploymentController.StartDeploymentRequest(serviceId, 250.0, 0.01),
+                DeploymentController.DeploymentResponse.class);
+
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        DeploymentController.DeploymentResponse body = created.getBody();
+        assertThat(body.p99ThresholdMs()).isEqualTo(250.0);
+        assertThat(body.errorRateThreshold()).isEqualTo(0.01);
+
+        ResponseEntity<DeploymentController.DeploymentResponse> fetched =
+                restTemplate.getForEntity(url("/deployments/" + body.id()), DeploymentController.DeploymentResponse.class);
+        assertThat(fetched.getBody().p99ThresholdMs()).isEqualTo(250.0);
+        assertThat(fetched.getBody().errorRateThreshold()).isEqualTo(0.01);
+    }
+
     private ResponseEntity<DeploymentController.DeploymentResponse> start(String serviceId) {
         return restTemplate.postForEntity(
                 url("/deployments"),
-                new DeploymentController.StartDeploymentRequest(serviceId),
+                new DeploymentController.StartDeploymentRequest(serviceId, null, null),
                 DeploymentController.DeploymentResponse.class);
     }
 
