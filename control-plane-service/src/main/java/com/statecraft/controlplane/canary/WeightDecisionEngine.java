@@ -101,8 +101,8 @@ public class WeightDecisionEngine {
         }
         int current = currentWeightPercent.get();
 
-        MetricSample p99 = prometheusClient.query(PromQueries.canaryP99LatencyMs());
-        MetricSample errorRate = prometheusClient.query(PromQueries.canaryErrorRate());
+        MetricSample p99 = prometheusClient.query(PromQueries.canaryP99LatencyMs(deploymentId));
+        MetricSample errorRate = prometheusClient.query(PromQueries.canaryErrorRate(deploymentId));
 
         if (p99 instanceof MetricSample.Unavailable u) {
             log.warn("Holding canary at {}%: Prometheus unavailable for P99 ({})", current, u.reason());

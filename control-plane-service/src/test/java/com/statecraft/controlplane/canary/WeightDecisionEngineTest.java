@@ -50,8 +50,8 @@ class WeightDecisionEngineTest {
     }
 
     private void metrics(MetricSample p99, MetricSample errors) {
-        when(prometheus.query(PromQueries.canaryP99LatencyMs())).thenReturn(p99);
-        when(prometheus.query(PromQueries.canaryErrorRate())).thenReturn(errors);
+        when(prometheus.query(PromQueries.canaryP99LatencyMs(DEPLOYMENT_ID))).thenReturn(p99);
+        when(prometheus.query(PromQueries.canaryErrorRate(DEPLOYMENT_ID))).thenReturn(errors);
     }
 
     @Test

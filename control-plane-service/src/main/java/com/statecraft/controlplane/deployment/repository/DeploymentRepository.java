@@ -3,6 +3,7 @@ package com.statecraft.controlplane.deployment.repository;
 import com.statecraft.controlplane.deployment.domain.Deployment;
 import com.statecraft.controlplane.deployment.domain.DeploymentState;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -10,6 +11,9 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface DeploymentRepository extends JpaRepository<Deployment, UUID> {
+
+    /** Every deployment currently in this state — what the evaluator polls each tick. */
+    List<Deployment> findByState(DeploymentState state);
 
     /**
      * Applies a state transition only if {@code token} is strictly greater than the row's current

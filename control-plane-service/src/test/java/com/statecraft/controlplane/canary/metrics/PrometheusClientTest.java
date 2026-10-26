@@ -51,18 +51,18 @@ class PrometheusClientTest {
     void realPromQlReachesTheServerIntactAndParsesAsAValue() throws Exception {
         PrometheusClient client = clientAnswering(200, vector("42.5"));
 
-        MetricSample sample = client.query(PromQueries.canaryP99LatencyMs());
+        MetricSample sample = client.query(PromQueries.canaryP99LatencyMs("workload-service"));
 
         assertThat(sample).isEqualTo(new MetricSample.Value(42.5));
         String decoded = URLDecoder.decode(rawQuery.get().substring("query=".length()), StandardCharsets.UTF_8);
-        assertThat(decoded).isEqualTo(PromQueries.canaryP99LatencyMs());
+        assertThat(decoded).isEqualTo(PromQueries.canaryP99LatencyMs("workload-service"));
     }
 
     @Test
     void errorRateQueryWithRegexMatcherAlsoSurvivesEncoding() throws Exception {
         PrometheusClient client = clientAnswering(200, vector("0.01"));
 
-        assertThat(client.query(PromQueries.canaryErrorRate())).isEqualTo(new MetricSample.Value(0.01));
+        assertThat(client.query(PromQueries.canaryErrorRate("workload-service"))).isEqualTo(new MetricSample.Value(0.01));
         String decoded = URLDecoder.decode(rawQuery.get().substring("query=".length()), StandardCharsets.UTF_8);
         assertThat(decoded).contains("status=~\"5..\"").contains("or vector(0)");
     }
