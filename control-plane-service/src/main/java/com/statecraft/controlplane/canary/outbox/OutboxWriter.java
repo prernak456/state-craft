@@ -19,12 +19,15 @@ import org.springframework.transaction.annotation.Transactional;
  * Kafka (via outbox-relay-service's polling publisher) exactly because it was durably recorded here
  * first.
  * <p>
- * {@code triggeredAtVersion} guards against recording the same rollback twice: if the leader that
- * called this dies before it can also publish the weight cut, a standby that takes over will not
- * see a rollback in the published state, so it independently re-detects the same still-unresolved
- * breach and calls this again. Both compute the same version (the one in force when the breach was
- * first observed), so the second caller's attempt is recognized here as a duplicate and skipped —
- * at most one audit row and one outbox event is written per breach, however many instances retry it.
+ * {@code deploymentId} + {@code triggeredAtVersion} together guard against recording the same
+ * rollback twice: if the leader that called this dies before it can also publish the weight cut, a
+ * standby that takes over will not see a rollback in the published state, so it independently
+ * re-detects the same still-unresolved breach and calls this again. Both compute the same version
+ * for that deployment (the one in force when the breach was first observed), so the second caller's
+ * attempt is recognized here as a duplicate and skipped — at most one audit row and one outbox event
+ * is written per breach, however many instances retry it. The pairing has to include {@code
+ * deploymentId}: each deployment has its own independent version counter, so two different
+ * deployments reaching the same version number is not a duplicate of anything.
  */
 @Service
 public class OutboxWriter {
@@ -46,11 +49,11 @@ public class OutboxWriter {
 
     @Transactional
     public void recordRollbackDecision(String deploymentId, String breachedMetric, double observedValue, long triggeredAtVersion) {
-        if (weightHistoryRepository.existsByTriggeredAtVersion(triggeredAtVersion)) {
-            log.info("Rollback triggered at weight version {} was already recorded (likely by a prior leader); not duplicating it", triggeredAtVersion);
+        if (weightHistoryRepository.existsByDeploymentIdAndTriggeredAtVersion(deploymentId, triggeredAtVersion)) {
+            log.info("{}: rollback triggered at weight version {} was already recorded (likely by a prior leader); not duplicating it", deploymentId, triggeredAtVersion);
             return;
         }
-        weightHistoryRepository.save(new WeightHistory(0, "rollback:" + breachedMetric, Instant.now(), triggeredAtVersion));
+        weightHistoryRepository.save(new WeightHistory(0, "rollback:" + breachedMetric, Instant.now(), deploymentId, triggeredAtVersion));
 
         UUID eventId = UUID.randomUUID();
         var event = new DeploymentRollbackEvent(eventId, deploymentId, breachedMetric, observedValue, Instant.now());

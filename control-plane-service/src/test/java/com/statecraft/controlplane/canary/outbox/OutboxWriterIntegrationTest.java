@@ -87,4 +87,22 @@ class OutboxWriterIntegrationTest {
         assertThat(weightHistoryRepository.findAll()).hasSize(2);
         assertThat(outboxEventRepository.findAll()).hasSize(2);
     }
+
+    @Test
+    void twoDifferentDeploymentsBreachingAtTheSameVersionNumberAreBothRecorded() {
+        // Each deployment has its own independent weight-version counter (Phase 3 step 1), so two
+        // unrelated deployments both reaching version 12 and both rolling back is not a duplicate of
+        // anything -- it's a coincidence of two separate counters. Before V5 scoped this index per
+        // deployment, the second call here was silently dropped: no audit row, no outbox event, no
+        // error, because the old guard only ever looked at the bare version number.
+        outboxWriter.recordRollbackDecision("payments-service", "p99_latency_ms", 650.0, 12L);
+
+        outboxWriter.recordRollbackDecision("checkout-service", "5xx_rate", 0.12, 12L);
+
+        assertThat(weightHistoryRepository.findAll()).hasSize(2);
+        assertThat(outboxEventRepository.findAll()).hasSize(2);
+        assertThat(outboxEventRepository.findAll())
+                .extracting(e -> e.getPayload().contains("payments-service") || e.getPayload().contains("checkout-service"))
+                .containsOnly(true);
+    }
 }
