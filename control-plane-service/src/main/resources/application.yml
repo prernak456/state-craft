@@ -23,15 +23,16 @@ statecraft:
   prometheus:
     base-url: http://localhost:9090
   canary:
-    # Which deployment this loop manages. One configured value for now, matching the one
-    # deployment it has always driven — Phase 3's per-deployment evaluator (not yet built) replaces
-    # this whole loop with one that discovers active deployments instead of being told one.
-    deployment-id: workload-service
     target-weight-percent: 50
     step-percent: 10
+    # Default SLO thresholds for a deployment that doesn't set its own (POST /deployments accepts
+    # p99ThresholdMs / errorRateThreshold per deployment; CanaryEvaluator always reads the
+    # deployment's own stored values, never these directly).
     p99-threshold-ms: 500
     error-rate-threshold: 0.05
     evaluation-interval-ms: 10000
+    minimum-sample-size: 20
+    consecutive-breaches-required: 2
 
 management:
   endpoints:

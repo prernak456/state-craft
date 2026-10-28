@@ -37,7 +37,6 @@ import org.redisson.api.RFencedLock;
  */
 class CanaryEvaluatorTest {
 
-    private static final String LEGACY_DEPLOYMENT_ID = "workload-service";
     private static final MetricSample.Value HEALTHY_P99 = new MetricSample.Value(120);
     private static final MetricSample.Value HEALTHY_ERRORS = new MetricSample.Value(0.001);
     private static final MetricSample.Value PLENTY_OF_SAMPLES = new MetricSample.Value(500);
@@ -59,7 +58,7 @@ class CanaryEvaluatorTest {
         weightPublisher = mock(WeightPublisher.class);
         saga = mock(RollbackSagaOrchestrator.class);
         evaluator = new CanaryEvaluator(deploymentRepository, fencedTransitionWriter, leaderElector, prometheus,
-                weightPublisher, saga, LEGACY_DEPLOYMENT_ID, 50, 10, 20, 2);
+                weightPublisher, saga, 50, 10, 20, 2);
         // Default: the fenced write succeeds unless a test explicitly overrides this.
         when(fencedTransitionWriter.applyFencedTransition(any(), any(), any(), anyLong(), any())).thenReturn(true);
     }
@@ -84,12 +83,19 @@ class CanaryEvaluatorTest {
     }
 
     @Test
-    void skipsTheLegacyDeploymentIdEntirely() {
-        when(deploymentRepository.findByState(DeploymentState.CANARY_ROUTING)).thenReturn(List.of(deployment(LEGACY_DEPLOYMENT_ID)));
+    void noDeploymentIsSpecialCasedAnymoreNotEvenWorkloadService() {
+        // Step 6 retired the global-leader-gated engine that used to own this one id exclusively;
+        // the evaluator now treats every deployment, including this one, identically.
+        Deployment d = deployment("workload-service");
+        when(deploymentRepository.findByState(DeploymentState.CANARY_ROUTING)).thenReturn(List.of(d));
+        metrics("workload-service", HEALTHY_P99, HEALTHY_ERRORS, PLENTY_OF_SAMPLES);
+        publishedWeight("workload-service", 0, 1);
+        when(leaderElector.acquire(eq(d.getId().toString()), any(), any())).thenReturn(lease(1));
+        when(deploymentRepository.findById(d.getId())).thenReturn(Optional.of(d));
 
         evaluator.evaluateAll();
 
-        verifyNoInteractions(prometheus, weightPublisher, leaderElector, saga, fencedTransitionWriter);
+        verify(weightPublisher).publish("workload-service", 10, "progressive-rollout");
     }
 
     @Test

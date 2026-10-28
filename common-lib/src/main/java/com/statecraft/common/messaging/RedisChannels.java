@@ -32,9 +32,6 @@ public final class RedisChannels {
         return CANARY_WEIGHT_VERSION_PREFIX + deploymentId;
     }
 
-    /** Redisson lock name used for control-plane leader election (RedissonRedLock). */
-    public static final String CONTROL_PLANE_LEADER_LOCK = "statecraft:control-plane-leader-lock";
-
     private RedisChannels() {
     }
 }

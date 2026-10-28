@@ -10,12 +10,13 @@ import org.springframework.stereotype.Component;
 /**
  * Acquires a short-lived, per-deployment leader lock and the fencing token that comes with it.
  * <p>
- * Unlike {@link com.statecraft.controlplane.canary.leader.LeaderElectionService} — which elects one
- * long-lived leader across the whole control plane for the unrelated job of driving canary
- * weight — this lock is scoped to a single deployment ({@code statecraft:leader:lock:<deployment-id>})
- * and held only for the duration of one state transition. That means unrelated deployments never
- * serialize behind each other, and multiple control-plane-service instances can each be "leader"
- * for different deployments at the same time.
+ * Scoped to a single deployment ({@code statecraft:leader:lock:<deployment-id>}) and held only for
+ * the duration of one state transition — never a single long-lived leader across the whole control
+ * plane. That means unrelated deployments never serialize behind each other, and multiple
+ * control-plane-service instances can each be "leader" for different deployments at the same time.
+ * {@link com.statecraft.controlplane.canary.evaluator.CanaryEvaluator} uses this same mechanism for
+ * canary weight decisions too (Phase 3 step 6 retired the earlier design, which gated that job behind
+ * one continuously-held global lock instead).
  * <p>
  * {@link RFencedLock} (Redisson's fenced lock) is used instead of a plain {@code RLock} because a
  * lock by itself only proves mutual exclusion at the moment it's checked — it doesn't stop a leader

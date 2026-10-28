@@ -23,23 +23,21 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * The per-deployment canary evaluator (Phase 3 steps 3-4): polls every active deployment on every
- * control-plane instance with no lock at all, and takes a lock — {@link DeploymentLeaderElector},
- * the exact per-deployment {@code RFencedLock} Phase 1 already proved under a crash — only for the
- * instant of an actual decision. Unrelated deployments never serialize behind each other, and two
- * instances racing to decide the same deployment at the same moment resolve the same way a
- * REST-triggered transition race already does: one wins the lock, the other's attempt fails fast and
- * is simply skipped for this tick, not retried in a loop.
+ * The per-deployment canary evaluator: polls every active deployment on every control-plane instance
+ * with no lock at all, and takes a lock — {@link DeploymentLeaderElector}, the exact per-deployment
+ * {@code RFencedLock} Phase 1 already proved under a crash — only for the instant of an actual
+ * decision. Unrelated deployments never serialize behind each other, and two instances racing to
+ * decide the same deployment at the same moment resolve the same way a REST-triggered transition
+ * race already does: one wins the lock, the other's attempt fails fast and is simply skipped for this
+ * tick, not retried in a loop.
  * <p>
- * Deliberately excludes {@code legacyDeploymentId} (default {@code "workload-service"}): that one
- * deployment is still driven by the old global-leader-gated {@code WeightDecisionEngine} during the
- * Phase 3 transition, and evaluating it here too would mean two systems racing to publish
- * conflicting weights for the same deployment. Retiring {@code WeightDecisionEngine} (step 6) is
- * what lets this exclusion go away.
+ * This is now the only thing deciding canary weight: the global-leader-gated {@code
+ * WeightDecisionEngine} and the single {@code RedissonRedLock} it was gated behind are retired
+ * (Phase 3 step 6) — the only lock involved anywhere in this flow now is the per-deployment one
+ * above, scoped to whichever one deployment is actually being decided.
  * <p>
- * Fails closed exactly like the engine it generalizes: Prometheus unreachable holds, and now there
- * are two more reasons to hold rather than act — too few samples to trust the ratio, and (new here)
- * a single breaching window that hasn't yet repeated enough times to trust as real rather than noise.
+ * Fails closed: Prometheus unreachable holds, too few samples to trust the ratio holds, and a single
+ * breaching window that hasn't yet repeated enough times to trust as real rather than noise holds too.
  */
 @Component
 public class CanaryEvaluator {
@@ -55,7 +53,6 @@ public class CanaryEvaluator {
     private final WeightPublisher weightPublisher;
     private final RollbackSagaOrchestrator rollbackSagaOrchestrator;
 
-    private final String legacyDeploymentId;
     private final int targetWeightPercent;
     private final int stepPercent;
     private final double minimumSampleSize;
@@ -76,7 +73,6 @@ public class CanaryEvaluator {
             PrometheusClient prometheusClient,
             WeightPublisher weightPublisher,
             RollbackSagaOrchestrator rollbackSagaOrchestrator,
-            @Value("${statecraft.canary.deployment-id:workload-service}") String legacyDeploymentId,
             @Value("${statecraft.canary.target-weight-percent:50}") int targetWeightPercent,
             @Value("${statecraft.canary.step-percent:10}") int stepPercent,
             @Value("${statecraft.canary.minimum-sample-size:20}") double minimumSampleSize,
@@ -87,7 +83,6 @@ public class CanaryEvaluator {
         this.prometheusClient = prometheusClient;
         this.weightPublisher = weightPublisher;
         this.rollbackSagaOrchestrator = rollbackSagaOrchestrator;
-        this.legacyDeploymentId = legacyDeploymentId;
         this.targetWeightPercent = targetWeightPercent;
         this.stepPercent = stepPercent;
         this.minimumSampleSize = minimumSampleSize;
@@ -98,15 +93,12 @@ public class CanaryEvaluator {
     public void evaluateAll() {
         List<Deployment> active = deploymentRepository.findByState(DeploymentState.CANARY_ROUTING);
         for (Deployment deployment : active) {
-            if (deployment.getServiceId().equals(legacyDeploymentId)) {
-                continue;
-            }
             try {
                 evaluateOne(deployment);
             } catch (RuntimeException e) {
                 // Covers a busy lock (another instance is deciding this same deployment right now)
                 // exactly as much as a genuine failure: either way, this tick's attempt is abandoned
-                // and the next tick tries fresh, the same retry posture WeightDecisionEngine uses.
+                // and the next tick tries fresh.
                 log.warn("Evaluation failed for deployment {} ({}); will retry next tick", deployment.getId(), deployment.getServiceId(), e);
             }
         }
